@@ -1,0 +1,3 @@
+pyserial>=3.5
+smbus2>=0.4      # 只有用 I2C IMU（例如 MPU6050 範例）才需要
+evdev>=1.6       # 只有 REMOTE_TYPE = "gamepad" 才需要
