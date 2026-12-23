@@ -39,12 +39,12 @@ MAX_TILT_DEG = 30.0
 # ---------------------------------------------------------------------------
 # IMU
 #   "fake"    : 永遠回傳 0°（不接 IMU 測搖桿 → 輪子方向用）
+#   "icm20948": 我們的 GY-ICM20948V2（I2C + complementary filter）
 #   "mpu6050" : 範例實作（I2C + complementary filter）
-#   換成你們的 IMU：在 imu.py 新增一個 class，並在 make_imu() 加一行
 # ---------------------------------------------------------------------------
 IMU_TYPE = "fake"
 IMU_I2C_BUS = 1
-IMU_I2C_ADDR = 0x68
+IMU_I2C_ADDR = None      # None = 自動找 0x68 / 0x69
 
 # 把你們 IMU 的軸對應到 James BNO086 的 pitch/roll 定義：
 #   James 的 pitch：側向傾斜（程式裡 Input4 = pitch * -1）

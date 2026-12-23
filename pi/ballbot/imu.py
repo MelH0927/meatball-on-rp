@@ -12,6 +12,7 @@ James 用 SparkFun BNO086，晶片內建姿態融合，直接讀 rotation vector
   3. 如果 IMU 只吐原始 accel/gyro（沒有內建融合），可以直接用下面的 ComplementaryFilter
 """
 import math
+import time
 
 from . import config as C
 
@@ -98,11 +99,102 @@ class MPU6050IMU(IMUBase):
         return self.filter.update(ax, ay, az, gx, gy, self.dt)
 
 
+class ICM20948IMU(IMUBase):
+    """GY-ICM20948V2 模組（ICM-20948，I2C）+ ComplementaryFilter。
+
+    只用 accel + gyro 算 pitch/roll；板上的 AK09916 磁力計（EDA/ECL 那組）平衡用不到，沒開。
+    暫存器分 4 個 bank，用 REG_BANK_SEL(0x7F) 切換。
+    I2C 位址：AD0 接地 = 0x68，AD0 拉高 = 0x69；addr=None 時兩個都試，看 WHO_AM_I 是不是 0xEA。
+    """
+
+    WHO_AM_I = 0x00          # bank 0，應為 0xEA
+    PWR_MGMT_1 = 0x06
+    PWR_MGMT_2 = 0x07
+    ACCEL_XOUT_H = 0x2D      # accel(6) + gyro(6) 連續 12 bytes
+    REG_BANK_SEL = 0x7F
+    # bank 2
+    GYRO_SMPLRT_DIV = 0x00
+    GYRO_CONFIG_1 = 0x01
+    ACCEL_SMPLRT_DIV_2 = 0x11
+    ACCEL_CONFIG = 0x14
+
+    def __init__(self, bus=1, addr=None, alpha=0.98):
+        from smbus2 import SMBus
+        self.bus = SMBus(bus)
+        self.addr = self._find_addr(addr)
+        self._bank(0)
+        self._w(self.PWR_MGMT_1, 0x80)               # reset
+        time.sleep(0.05)
+        self._w(self.PWR_MGMT_1, 0x01)               # 喚醒，自動選時脈
+        time.sleep(0.05)
+        self._w(self.PWR_MGMT_2, 0x00)               # accel、gyro 全開
+        self._bank(2)
+        self._w(self.GYRO_SMPLRT_DIV, 4)             # 1125/(1+4) = 225 Hz
+        self._w(self.GYRO_CONFIG_1, (3 << 3) | (0 << 1) | 1)   # DLPF ~51 Hz，±250 dps
+        self._w(self.ACCEL_SMPLRT_DIV_2, 4)          # 225 Hz
+        self._w(self.ACCEL_CONFIG, (3 << 3) | (0 << 1) | 1)    # DLPF ~50 Hz，±2 g
+        self._bank(0)
+        time.sleep(0.05)
+        self.filter = ComplementaryFilter(alpha=alpha)
+        self.t_last = None
+
+    def _find_addr(self, addr):
+        for a in ([addr] if addr is not None else [0x68, 0x69]):
+            try:
+                self.bus.write_byte_data(a, self.REG_BANK_SEL, 0)
+                who = self.bus.read_byte_data(a, self.WHO_AM_I)
+            except OSError:
+                continue
+            if who == 0xEA:
+                return a
+            raise RuntimeError(f"0x{a:02X} 有裝置但 WHO_AM_I=0x{who:02X}，不是 ICM-20948 (0xEA)")
+        raise RuntimeError("I2C 上找不到 ICM-20948（試過 0x68/0x69）。檢查接線、VCC，以及 NCS 有沒有拉高")
+
+    def _w(self, reg, val):
+        self.bus.write_byte_data(self.addr, reg, val)
+
+    def _bank(self, b):
+        self._w(self.REG_BANK_SEL, b << 4)
+
+    @staticmethod
+    def _s16(hi, lo):
+        v = (hi << 8) | lo
+        return v - 65536 if v & 0x8000 else v
+
+    def read_accel_gyro(self):
+        """回傳 (ax, ay, az) [g], (gx, gy, gz) [dps]，晶片座標（板上印的 X/Y/Z）。"""
+        d = self.bus.read_i2c_block_data(self.addr, self.ACCEL_XOUT_H, 12)
+        acc = tuple(self._s16(d[i], d[i + 1]) / 16384.0 for i in (0, 2, 4))
+        gyr = tuple(self._s16(d[i], d[i + 1]) / 131.0 for i in (6, 8, 10))
+        return acc, gyr
+
+    def read_raw(self):
+        (ax, ay, az), (gx, gy, _) = self.read_accel_gyro()
+        now = time.monotonic()
+        dt = C.LOOP_PERIOD_S if self.t_last is None else now - self.t_last
+        self.t_last = now
+        return self.filter.update(ax, ay, az, gx, gy, dt)
+
+
 def make_imu():
     if C.IMU_TYPE == "fake":
         return FakeIMU()
     if C.IMU_TYPE == "mpu6050":
-        return MPU6050IMU(C.IMU_I2C_BUS, C.IMU_I2C_ADDR)
+        return MPU6050IMU(C.IMU_I2C_BUS, C.IMU_I2C_ADDR or 0x68)
+    if C.IMU_TYPE == "icm20948":
+        return ICM20948IMU(C.IMU_I2C_BUS, C.IMU_I2C_ADDR)
     # if C.IMU_TYPE == "你們的型號":
     #     return YourIMU(...)
     raise ValueError(f"未知的 IMU_TYPE: {C.IMU_TYPE}")
+
+
+if __name__ == "__main__":
+    # 單獨測 IMU：python3 -m ballbot.imu   （Ctrl-C 結束）
+    imu = ICM20948IMU(C.IMU_I2C_BUS, C.IMU_I2C_ADDR)
+    print(f"ICM-20948 @ 0x{imu.addr:02X}")
+    while True:
+        (ax, ay, az), (gx, gy, gz) = imu.read_accel_gyro()
+        p, r = imu.read()
+        print(f"acc[g] {ax:+.2f} {ay:+.2f} {az:+.2f}  gyro[dps] {gx:+7.1f} {gy:+7.1f} {gz:+7.1f}  "
+              f"pitch {p:+6.1f}  roll {r:+6.1f}", end="\r", flush=True)
+        time.sleep(C.LOOP_PERIOD_S)

@@ -135,7 +135,7 @@ python3 -m ballbot.main --log run.csv      # 正式跑，順便記錄
 
 ## 還需要你們決定 / 補上的
 
-- [ ] **IMU**：`imu.py` 目前有 `fake` 和 MPU-6050 範例。換成你們的型號：加一個 class，並在 `make_imu()` 登記。
+- [x] **IMU**：GY-ICM20948V2，`imu.py` 的 `ICM20948IMU`（`IMU_TYPE = "icm20948"`）。單獨測：`cd pi && python3 -m ballbot.imu`。
 - [ ] **STM32 板型**：腳位預設是 Blue Pill，請確認和你們手上的板子一致。
 - [ ] **Pi 的 UART 腳位**：如果 GPIO 被其他東西佔了，改 overlay 和 `WHEEL_PORTS`。
 - [ ] **遙控**：要用手把的話設 `REMOTE_TYPE = "gamepad"`，並對好按鈕名稱（`python3 -m evdev.evtest`）。
