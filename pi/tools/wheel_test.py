@@ -5,6 +5,7 @@
     python3 -m tools.wheel_test --id 0 --mode pwm --value 80
     # 2) 閉迴路：step response，存 CSV 畫圖
     python3 -m tools.wheel_test --id 0 --mode vel --value 20 --duration 2 --csv step.csv
+    #    只寫 --csv 不給檔名 → 自動存到 logs/wheel0_vel20_<時間>.csv
     # 3) 試別組 PID
     python3 -m tools.wheel_test --id 0 --mode vel --value 20 --kp 4 --ki 1 --kd 0.05
 
@@ -12,10 +13,20 @@
 """
 import argparse
 import csv
+import os
 import time
 
 from ballbot import config as C
 from ballbot.wheel_link import WheelLink
+
+AUTO_CSV = object()   # 只寫 --csv 沒給路徑時的標記
+CSV_DIR = "logs"
+
+
+def default_csv_path(args):
+    """例：logs/wheel0_pwm80_20261209-153012.csv（每次不同名，不會蓋掉上一次）"""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    return os.path.join(CSV_DIR, f"wheel{args.id}_{args.mode}{args.value:g}_{stamp}.csv")
 
 
 def main():
@@ -30,8 +41,11 @@ def main():
     ap.add_argument("--kp", type=float)
     ap.add_argument("--ki", type=float)
     ap.add_argument("--kd", type=float)
-    ap.add_argument("--csv")
+    ap.add_argument("--csv", nargs="?", const=AUTO_CSV, metavar="PATH",
+                    help="存 CSV；只寫 --csv 不給路徑 → 自動存到 logs/wheel<id>_<mode><value>_<時間>.csv")
     args = ap.parse_args()
+    if args.csv == AUTO_CSV:
+        args.csv = default_csv_path(args)
 
     link = WheelLink(args.id, args.port or C.WHEEL_PORTS[args.id], C.BAUD)
     kp = C.WHEEL_KP if args.kp is None else args.kp
@@ -76,6 +90,7 @@ def main():
         if open_loop and args.value > 0 and avg_vel < 0:
             print("⚠️  正 PWM 卻量到負轉速 → 把這顆的 ENCODER_INVERT 改成 1 再燒一次，否則閉迴路會暴衝")
     if args.csv:
+        os.makedirs(os.path.dirname(args.csv) or ".", exist_ok=True)
         with open(args.csv, "w", newline="") as f:
             w = csv.writer(f)
             w.writerow(["t", "cmd", "vel", "pwm", "enc_pos", "flags"])
