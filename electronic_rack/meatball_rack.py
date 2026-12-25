@@ -10,7 +10,7 @@ Change the numbers in PARAMETERS after measuring, then run:
 """
 import math
 from OCP.gp import gp_Pnt, gp_Ax2, gp_Dir, gp_Vec, gp_Trsf
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeBox, BRepPrimAPI_MakePrism
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeBox, BRepPrimAPI_MakePrism, BRepPrimAPI_MakeCone
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakePolygon, BRepBuilderAPI_MakeFace, BRepBuilderAPI_Transform
 
@@ -32,17 +32,26 @@ DECKS = {
     "D1_drive":  dict(z=212.0, t=4.0),
     "D2_stm32":  dict(z=275.0, t=4.0),
     "D3_pi":     dict(z=338.0, t=4.0),
-    "D4_top":    dict(z=388.0, t=4.0),
+    "D4_top":    dict(z=389.0, t=4.0),   # v3.1: +1 mm so D3-D4 spacer = 47, same as D0-D1
 }
 
-# component placeholders (measured: see Dimensions.pdf).  (cx, cy) centre, (sx, sy, sz) size
-BATTERY   = dict(c=(0, -12), s=(48, 155, 27))     # 3S 5000 mAh — PLACEHOLDER, measure!
-POWERBANK = dict(c=(0, -12),   s=(65, 100, 25))     # Pi power bank — PLACEHOLDER (top deck)
+# component placeholders.  (cx, cy) centre, (sx, sy, sz) size
+# v3.2 (2026-12-25): D0 countersinks for flat-head screws, D1 wall root fillets.
+# v3.1 (2026-12-25): IMU layout and spacer lengths changed — see IMU_BREADBOARD and DECKS.
+# v3 (2026-12-25): battery, power bank, IBT-4 and IMU sizes were read from Cal's photos with a ruler.
+# The hole pitches are good to about +-0.4 mm, the battery to about +-5 mm.
+BATTERY   = dict(c=(0, -1), s=(56, 70, 37))       # 3S 5000 mAh 18650 pack (2 x 3 cells), weighed 284.5 g
+POWERBANK = dict(c=(0, -4),   s=(72, 157, 25))      # AUKEY, matches the PB-Y37 (157 x 72 x 25), weighed 368 g
 PERFBOARD = dict(c=(0, 0),   s=(50, 100, 22))     # motor power distribution board 10 x 5 cm
 DRIVER    = dict(s=(48, 43, 22))                  # IBT-4 4.8 x 4.3 cm (PCB + heatsink height)
 BREADBOARD = dict(c=(0, 0), s=(55, 165, 10))      # 16.5 x 5.5 cm, 3 x STM32 Blue Pill on it
 PI5 = dict(s=(56, 85))                            # 8.5 x 5.5 cm
-IMU = dict(c=(0, -40), s=(25, 20, 3))             # PLACEHOLDER — not measured yet
+# v3.1 (2026-12-25): Melodie's test layout — yellow 170-point breadboard turned sideways (47 along X) just past the
+# Pi's USB/Ethernet end, IMU (GY-ICM20948V2) plugged into its row nearest -Y and hanging out past the breadboard.
+# IMU: two 3.1 mm holes 20.4 apart on the long edge away from the pins, 11.6 from the pin row.
+# The hanging end is held by two M2.5 nylon standoffs (~11 mm: breadboard 8.5 + header spacer ~2.5) so it can't vibrate.
+IMU_BREADBOARD = dict(c=(0.0, -37.5), s=(47, 35, 8.5))   # y -20 .. -55: 23.5 mm clear of the Pi's USB ports (y 3.5)
+IMU = dict(x=0.0, pin_y=-52.5, pitch=20.4, pins_dx=11.6, s=(25.5, 15.5, 1.6))
 
 # ----------------------------------------------------------------------------- helpers
 def box(x0, y0, z0, x1, y1, z1):
@@ -115,35 +124,49 @@ def deck_D0():
     z, t = DECKS["D0_power"]["z"], DECKS["D0_power"]["t"]
     d = base_disc(z, t)
     tools = []
-    for (x, y) in RING_SCREWS:                       # No.4 self-tapping into the ring (James's tower holes)
+    for (x, y) in RING_SCREWS:                       # self-tapping into the ring (James's tower holes)
         tools.append(cyl(x, y, z - 1, 3.6, t + 2))
+        # v3.2: 90 deg countersink for the M3x12 flat-head self-tapping screws already bought (head ~5.5-6):
+        # 6.2 at the top face -> head sits flush or ~0.1 below. Screw bites ~7 mm into the ring's 2.5 pilot hole.
+        cs_d, depth = 6.2, (6.2 - 3.6) / 2
+        tools.append(BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(x, y, z + t - depth), gp_Dir(0, 0, 1)), 1.8, cs_d / 2, depth).Shape())
+        tools.append(cyl(x, y, z + t - 0.01, cs_d, 1))
     for (x, y) in COLUMNS:                           # M3 nut trapped underneath (sits on the ring)
         tools.append(hexprism(x, y, z - 0.01, 5.7, 2.8))
     for a in MOTOR_ANGLES:
         tools.append(_rim_notch_box(a, z - 1, t + 2, 18, 8))
     bx, by = BATTERY["c"]
-    for yy in (-30, 12):                    # velcro strap slots beside the battery
+    for yy in (-14, 12):                    # velcro strap slots beside the battery (both over the ring's 80 mm hole)
         for sx in (1, -1):
             tools.append(cbox(sx * 29.5, yy, z - 1, 3.0, 22, t + 2))
     # switch + fuse holder pads: two 12x20 slots for zip ties
     for (x, y) in [(50, 58), (-50, 58)]:
         tools.append(cbox(x, y + 14, z - 1, 14, 3, t + 2))
         tools.append(cbox(x, y - 14, z - 1, 14, 3, t + 2))
+        tools.append(cbox(x, y, z - 1, 6, 28, 3.0))          # 2 mm groove underneath: the zip tie runs above the ring
     # weight-saving / airflow window under the battery? keep solid (ring hole is below)
     return cut(d, tools)
 
 def driver_wall(cx, cy, angle, z):
     """vertical wall the IBT-4 is screwed to (board on the outer side). local +x = outward"""
     a = math.radians(angle)
-    w, hgt, th = 50.0, 46.0, 4.0
+    w, hgt, th = 50.0, 50.0, 4.0
     wall = cbox(0, 0, z, th, w, hgt)
-    gus = [cbox(-th / 2 - 1.75, sy * (w / 2 - 1.5), z, 3.5, 3, 15) for sy in (1, -1)]
+    gus = [cbox(-th / 2 - 1.75, 0, z, 3.5, 5, 40)]          # one rib in the middle, clear of all four nuts
+    # v3.2: 3 x 3 mm fillet along the root on both faces (root is where a knock or a wire pull breaks a wall
+    # printed upright: the load there goes across the layers). Stays below the lowest nut/spacer (z + 4.8).
+    f = 3.0
+    for side in (1, -1):
+        x0 = side * th / 2
+        poly = BRepBuilderAPI_MakePolygon(gp_Pnt(x0, -w / 2, z - 0.01), gp_Pnt(x0 + side * f, -w / 2, z - 0.01),
+                                          gp_Pnt(x0, -w / 2, z + f), True)
+        gus.append(BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(poly.Wire()).Face(), gp_Vec(0, w, 0)).Shape())
     wall = fuse([wall] + gus)
-    # slotted mounting holes, IBT-4 hole pitch is ~40 x 35 (measure!) — slots cover 34..44 x 30..40
+    # IBT-4 holes are 40 x 35. 5 mm slots leave 2.5 mm of wall at the side edges (12 mm slots cut through them)
     tools = []
     for sy in (1, -1):
         for zz in (z + 8, z + 8 + 35):
-            tools.append(slot_x(0, sy * 20.0, zz, 12.0, 3.4))
+            tools.append(slot_x(0, sy * 20.0, zz, 5.0, 3.4))
     wall = cut(wall, tools)
     tr = gp_Trsf(); tr.SetRotation(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)).Axis(), a)
     wall = BRepBuilderAPI_Transform(wall, tr, True).Shape()
@@ -205,9 +228,12 @@ def deck_D3():
     tools = []
     for (x, y) in pi_holes_world():
         tools.append(cyl(x, y, z - 1, 2.7, t + 2))
-    ix, iy = IMU["c"]
-    for sx in (1, -1):
-        tools.append(cyl(ix + sx * 9, iy, z - 1, 2.7, t + 2))   # IMU — re-drill to the real pattern
+    hy = IMU["pin_y"] - IMU["pins_dx"]
+    for sx in (1, -1):                               # M2.5 standoff holes under the IMU's hanging end
+        tools.append(slot(IMU["x"] + sx * IMU["pitch"] / 2, hy, z - 1, 4.0, 2.8, t + 2, 0))   # fits pitch 19.2-21.6
+    (bx, by), (bw, bl, _) = IMU_BREADBOARD["c"], IMU_BREADBOARD["s"]
+    tools.append(cut(cbox(bx, by, z + t - 0.6, bw + 2.6, bl + 2.6, 1),    # 0.6 mm deep outline: tape the breadboard inside
+                     [cbox(bx, by, z + t - 1, bw + 0.6, bl + 0.6, 2)]))
     for sx in (1, -1):
         tools.append(slot(sx * 46, 55, z - 1, 26, 12, t + 2, 90))
         tools.append(slot(sx * 46, -55, z - 1, 26, 12, t + 2, 90))
@@ -218,15 +244,16 @@ def deck_D4():
     z, t = DECKS["D4_top"]["z"], DECKS["D4_top"]["t"]
     d = base_disc(z, t)
     tools = []
-    tools.append(slot(-52, 72, z - 1, 24, 14, t + 2, 0))      # USB-C cable down to the Pi
-    tools.append(slot(46, 55, z - 1, 26, 12, t + 2, 90))
-    bx, by = POWERBANK["c"]; bl = POWERBANK["s"][1]
-    for yy in (by - bl / 2 - 4, by + bl / 2 + 4):             # lengthwise velcro strap for the power bank
-        tools.append(cbox(0, yy, z - 1, 22, 3, t + 2))
-    for sx in (1, -1):                                        # cross strap near the back end
-        tools.append(cbox(sx * 38, by - bl / 2 + 14, z - 1, 3, 22, t + 2))
-    # Pi cooler air intake
-    tools.append(slot(0, 62, z - 1, 40, 26, t + 2, 0))
+    tools.append(_rim_notch_box(125.8, z - 1, t + 2, 14, 18))  # USB-C cable down to the Pi, open at the rim
+    tools.append(slot(52, 55, z - 1, 26, 12, t + 2, 90))
+    (bx, by), (_, bl, _) = POWERBANK["c"], POWERBANK["s"]
+    for sx in (1, -1):
+        for yy in (-48, 48):                                  # two cross straps: any bank up to 76 wide
+            tools.append(cbox(sx * 39.5, yy, z - 1, 3, 22, t + 2))
+        for sy in (1, -1):                                    # one lengthwise strap past both ends: left or right of the plug
+            tools.append(cbox(bx + sx * 19, by + sy * (bl / 2 + 3.5), z - 1, 22, 4, t + 2))
+    # Pi cooler air intake (5 mm shorter than v2, makes room for the lengthwise strap)
+    tools.append(slot(0, 59.5, z - 1, 40, 21, t + 2, 0))
     return cut(d, tools)
 
 def spacers():
@@ -273,8 +300,10 @@ def placeholders():
                                 cbox(-4, y1 - 32, z3 + 7.6, 40, 50, 21),          # active cooler
                                 cbox(0, y1 - 85 + 8, z3 + 7.6, 54, 21, 16),      # USB/Ethernet block
                                 cbox(-28 - 10, y1 - 11.2, z3 + 7.6, 20, 12, 7)])  # USB-C plug
-    ix, iy = IMU["c"]; sx, sy, sz = IMU["s"]
-    P["IMU"] = cbox(ix, iy, z3 + 6, sx, sy, sz)
+    bx, by = IMU_BREADBOARD["c"]; sx, sy, sz = IMU_BREADBOARD["s"]
+    P["imu_breadboard"] = cbox(bx, by, z3, sx, sy, sz)
+    ax, ay, az = IMU["s"]
+    P["IMU"] = cbox(IMU["x"], IMU["pin_y"] + 1.5 - ay / 2, z3 + sz + 2.5, ax, ay, az)
     z4 = DECKS["D4_top"]["z"] + DECKS["D4_top"]["t"]
     bx, by = POWERBANK["c"]; sx, sy, sz = POWERBANK["s"]
     P["pi_power_bank"] = cbox(bx, by, z4, sx, sy, sz)
@@ -298,11 +327,13 @@ if __name__ == "__main__":
     wr = StlAPI_Writer(); done = set()
     for k, v in d.items():
         BRepMesh_IncrementalMesh(v, 0.05, False, 0.2, True); wr.Write(v, f"stl/{k}.stl")
+    from collections import Counter
+    n = Counter(round(h) for v, h in sp.values())
     for k, (v, h) in sp.items():
-        key = k.split("_")[1]
+        key = round(h)
         if key not in done:
             done.add(key); BRepMesh_IncrementalMesh(v, 0.05, False, 0.2, True)
-            wr.Write(v, f"stl/spacer_{key}_L{h:.0f}mm_x4.stl")
+            wr.Write(v, f"stl/spacer_L{key}mm_x{n[key]}.stl")
     c = TopoDS_Compound(); b = BRep_Builder(); b.MakeCompound(c)
     for v in list(d.values()) + [v for v, h in sp.values()] + list(p.values()):
         b.Add(c, v)
